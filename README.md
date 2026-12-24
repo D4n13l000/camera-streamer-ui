@@ -1,261 +1,126 @@
-# camera-streamer Web UI
+# camera-streamer-ui
 
-A browser-based control panel for **camera-streamer** on **OctoPi (64-bit)** with the **Raspberry Pi Camera Module 3 (IMX708)**.
+**Tap-to-focus camera control for OctoPi and the Raspberry Pi Camera Module 3, from your phone.**
 
-> Built by [@D4n13l000](https://github.com/D4n13l000)
+Tap the print bed in the live picture and the camera focuses there and stays there. Exposure, white balance, zoom, frame rate, 4K photos and saved profiles are on the same page, and your settings survive a reboot.
 
-![screenshot placeholder](screenshot.png)
+It is an add-on for `camera-streamer`, the camera service in the **"new camera stack" edition of OctoPi**. The standard ("stable") OctoPi image does not contain it: see [Requirements](#requirements). The stream and snapshot addresses do not change, so whatever shows your camera today keeps using them.
 
----
+![The focus, video and light pages on a phone](docs/screenshot.jpg)
 
 ## Why this exists
 
-OctoPi's 64-bit (arm64) build does not ship with working Camera Module 3 support out of the box. Getting `camera-streamer` running on 64-bit OctoPi requires manual setup — and once it runs, there is no GUI to control the camera's many libcamera parameters. This project fills that gap.
+Using a Camera Module 3 with OctoPi has two hurdles:
 
-If you are running **64-bit OctoPi** and own a **Camera Module 3**, this tool gives you a full web UI to tune every libcamera parameter without touching the terminal.
+1. **Getting a picture at all.** The standard OctoPi images, 32-bit and 64-bit alike, use mjpg-streamer, which does not support this camera. Only the "new camera stack" edition does, and it is [built from the 32-bit image only](https://github.com/OctoPrint/OctoPi-UpToDate/blob/camera-streamer/.github/workflows/custopize.yml). On 64-bit OctoPi you have to add camera-streamer yourself.
+2. **Adjusting it.** Once there is a picture, focus, exposure and colour are set by editing a text file over SSH and restarting the camera. camera-streamer's own control page changes them live, but forgets them at the next restart.
 
----
+This project solves the second one. For the first, see [Requirements](#requirements).
 
-## Features
+## Install
 
-- **Live MJPEG stream** and **10-second auto-refreshing snapshot** in a resizable side panel
-- Full libcamera control:
-  - Auto/manual exposure (AE mode, metering, EV, shutter speed, analogue & digital gain)
-  - HDR modes (off / multi-exposure / single / night)
-  - White balance (AWB mode, lock, colour temperature, R/B gain)
-  - Image: brightness, contrast, saturation, sharpness, noise reduction
-  - Autofocus: mode (manual / auto / continuous), range, speed, trigger
-  - Manual lens position (LensPosition)
-  - Digital zoom via **ScalerCrop** with sensor-accurate coordinates (1× – 8×)
-- Stream resolution presets (720p / 1080p / 1296p / 4K) and framerate
-- JPEG quality control for stream and snapshots (live, no restart needed)
-- All settings are **applied live** to the running camera-streamer instance **and** written back to the config file — so they persist across reboots
-- Click any feed to open it **fullscreen** (Esc or click to close)
-- Resizable camera panel (drag the divider)
-- Dark UI, works great on mobile browsers too
-
----
-
-## Compatibility
-
-| Hardware | OS / Distribution | Status |
-|---|---|---|
-| Raspberry Pi 3B+ | OctoPi 1.0.0+ **64-bit** (arm64) | ✅ Tested |
-| Raspberry Pi 4 | OctoPi 1.0.0+ **64-bit** (arm64) | ✅ Expected to work |
-| Raspberry Pi 5 | OctoPi 1.0.0+ **64-bit** (arm64) | 🔶 Not tested |
-| Any Pi | OctoPi **32-bit** (armhf) | 🔶 Should work, not tested |
-| Any Pi | MainsailOS / FluiddPI / Crowsnest | ❌ Not supported yet |
-
-**Camera:** Raspberry Pi Camera Module 3 (IMX708) only.
-Other cameras using camera-streamer + libcamera may work but zoom coordinates (ScalerCrop) will be incorrect unless you edit `SENSOR_W` / `SENSOR_H` in `camera_ui.py`.
-
-**Requires:** `camera-streamer` already installed and running. On OctoPi 1.0.0+ this is the default "New Experimental Camera Stack".
-
----
-
-## Prerequisites — Get camera-streamer running first
-
-This tool is a **control panel** for camera-streamer. Camera-streamer must already be installed and streaming before you install this UI.
-
-On **OctoPi 1.0.0+ (64-bit)** with a **Camera Module 3**, camera-streamer is included but often does not work out of the box. Follow these steps via SSH before installing the UI.
-
-### Step 1 — Verify the camera is detected by the OS
+On the Pi, over SSH:
 
 ```bash
-libcamera-hello --list-cameras
-```
-
-You should see something like:
-```
-0 : imx708 [4608x2592 10-bit RGGB] ...
-```
-
-If nothing appears, check your ribbon cable connection and make sure the camera interface is enabled:
-```bash
-sudo raspi-config
-# Interface Options → Camera → Enable
-```
-
-### Step 2 — Install or update camera-streamer
-
-OctoPi 1.0.0+ includes camera-streamer, but the 64-bit build may need it reinstalled:
-
-```bash
-sudo apt update
-sudo apt install -y camera-streamer-raspi
-```
-
-### Step 3 — Configure for Camera Module 3
-
-Check if the config file exists:
-```bash
-ls /etc/camera-streamer.conf.d/
-```
-
-If `libcamera.conf` is missing, create it:
-```bash
-sudo mkdir -p /etc/camera-streamer.conf.d
-sudo tee /etc/camera-streamer.conf.d/libcamera.conf << 'EOF'
-PORT=8080
-WIDTH=1920
-HEIGHT=1080
-VIDEO_HEIGHT=1080
-SNAPSHOT_HEIGHT=2592
-FRAMERATE=15
-OPTIONS='--http-listen=0.0.0.0 --camera-options="AfMode=2" --camera-snapshot.options="quality=96" --camera-stream.options="quality=75"'
-EOF
-```
-
-### Step 4 — Enable and start the service
-
-```bash
-sudo systemctl enable camera-streamer-libcamera
-sudo systemctl start camera-streamer-libcamera
-sudo systemctl status camera-streamer-libcamera
-```
-
-You should see `active (running)`.
-
-### Step 5 — Verify the stream is accessible
-
-```bash
-curl -I http://localhost:8080/stream
-```
-
-Should return `HTTP/1.1 200 OK`. If it does, camera-streamer is working and you can proceed with installing the UI below.
-
-> **Stuck here?** See the [OctoPrint Community Forum guide](https://community.octoprint.org/t/camera-streamer-configuration-on-the-new-experimental-camera-stack-for-octopi/49950) for more detailed troubleshooting.
-
----
-
-## Quick install
-
-```bash
-# 1. Clone the repo onto your Pi
 git clone https://github.com/D4n13l000/camera-streamer-ui.git
 cd camera-streamer-ui
-
-# 2. Run the installer (as root)
 sudo bash install.sh
 ```
 
-The installer will:
-- Auto-detect your `camera-streamer` config file path
-- Auto-detect the camera API port (8080 by default)
-- Choose a free port for the UI (5001 by default, skips 5000 which OctoPrint uses)
-- Create a Python virtual environment
-- Install Flask and requests
-- Write a sudoers rule (so the UI can restart the service and write the config without a password prompt)
-- Install and start a systemd service so the UI launches automatically on every boot
+Then open the address it prints, normally `http://<your-pi-ip>:5001`.
 
-After install, open: **`http://<your-pi-ip>:5001`**
+To update, run `git pull` and `sudo bash install.sh` in that folder again. Profiles are kept. Coming from version 1, run `git checkout .` first, because its installer edited the program file.
 
----
+To remove it: `sudo bash install.sh --uninstall`. Your camera settings stay as they are.
 
-## Manual install (step by step)
+## What you can do
 
-If you prefer to do it yourself or the installer fails:
+- **Focus on a point.** Pick a spot on the picture. The lens is swept through its range, the sharpness of that spot is measured, and the best position is locked and saved. It takes about 15 seconds.
+- **Set the light and colour.** Automatic or manual exposure and white balance, with slider ranges limited to the part that is useful.
+- **Zoom and pan** by pinching and dragging the live picture.
+- **Take a 4608 × 2592 photo** with your current settings. The live picture pauses for about 20 seconds.
+- **Save profiles**, for example for daylight, evening and timelapse.
+- **Flip the picture**, change resolution and frame rate, restart the camera.
+- English and Hungarian, chosen from your browser's language.
 
-### 1. Upload `camera_ui.py` to your Pi
+With Klipper and Moonraker it also warns you before doing something that would disturb a running print.
 
-Place it at `/home/pi/camera-streamer-ui/camera_ui.py`
+## Do you need this?
 
-### 2. Create a virtual environment and install dependencies
+Maybe not. These exist too, and one of them may suit you better:
 
-```bash
-python3 -m venv /home/pi/camera-streamer-ui/venv
-/home/pi/camera-streamer-ui/venv/bin/pip install flask requests
-```
+| | Good for | What it does not do |
+|---|---|---|
+| **camera-streamer's own page**, `http://<your-pi-ip>:8080/control` | Trying out any setting. It comes with camera-streamer. | Changes are lost when the camera restarts. Sliders cover the full technical range. |
+| **[raspi-cam-srv](https://github.com/signag/raspi-cam-srv)** | A complete camera application: recording, two cameras at once, GPIO devices, focus areas | Runs the camera itself, in place of camera-streamer |
+| **[RaspiCam](https://github.com/Lillifee/raspiCam)** | Photos, videos and timelapses from a phone | Runs the camera itself, in place of camera-streamer |
+| **[Camera Settings plugin](https://plugins.octoprint.org/plugins/camerasettings/)** for OctoPrint | Cameras controlled through `v4l2-ctl`, such as USB webcams | Does not go through libcamera, which the Camera Module 3 uses |
+| **Editing `libcamera.conf`** | A setup you never touch again | No preview while you adjust |
 
-### 3. Set config file permissions
+This project is for one case: you already use camera-streamer on OctoPi, want to keep it, and want to adjust a Camera Module 3 from a phone in a way that lasts.
 
-```bash
-sudo chmod 664 /etc/camera-streamer.conf.d/libcamera.conf
-sudo chown root:pi /etc/camera-streamer.conf.d/libcamera.conf
-```
+## Requirements
 
-### 4. Check for port conflicts
+- Raspberry Pi **Camera Module 3** (IMX708), standard or wide
+- OctoPi with the **new camera stack**, that is, a service called `camera-streamer-libcamera`
 
-OctoPrint occupies port 5000. Verify nothing else uses 5001:
+| OctoPi edition | Camera software | Works with this project |
+|---|---|---|
+| OctoPi (stable), 32-bit, in Raspberry Pi Imager | mjpg-streamer, which [does not support the Camera Module 3](https://octoprint.org/blog/2025/05/06/octopi-release-1-1-0/) | No |
+| OctoPi (new experimental camera stack), 32-bit, in Raspberry Pi Imager | camera-streamer | **Yes** |
+| OctoPi 64-bit, [separate download](https://github.com/guysoft/OctoPi/releases) | mjpg-streamer | Not until you add camera-streamer |
 
-```bash
-sudo ss -tlnp | grep 5001
-```
-
-If it's taken, edit the last line of `camera_ui.py` and change `port=5001` to something free.
-
-### 5. Create the systemd service
+To see which one you have, run this on the Pi. If it prints a service, you are ready:
 
 ```bash
-sudo nano /etc/systemd/system/camera-streamer-ui.service
+systemctl cat camera-streamer-libcamera
 ```
 
-```ini
-[Unit]
-Description=camera-streamer Web UI
-After=network.target camera-streamer-libcamera.service
+If it finds nothing, the simplest way is to write the new camera stack edition to a card. To keep a 64-bit or stable system, you can add the stack by hand: OctoPrint's package server, [apt.octoprint.org](https://apt.octoprint.org), has `camera-streamer-raspi` and `camera-streamer-stack-raspi` for both 32 and 64 bit. We have not tried that route.
 
-[Service]
-ExecStart=/home/pi/camera-streamer-ui/venv/bin/python /home/pi/camera-streamer-ui/camera_ui.py
-WorkingDirectory=/home/pi/camera-streamer-ui
-Restart=always
-RestartSec=5
-User=pi
+What we know about different setups:
 
-[Install]
-WantedBy=multi-user.target
-```
+| Setup | Status |
+|---|---|
+| Pi 3B+, OctoPi 1.1.0 new camera stack edition, **32-bit** (Bookworm), camera-streamer 0.3.0, Camera Module 3 Wide, running Klipper, Moonraker and Mainsail | Tested |
+| 64-bit OctoPi with camera-streamer added | Should work, not tested |
+| OctoPrint as the printer software | Should work. It cannot tell whether OctoPrint is printing, so it warns before every reboot instead. |
+| Pi 4, Pi 5, standard (not wide) Camera Module 3 | Not tested |
+| Other cameras | Not supported: zoom and focus ranges are specific to the IMX708 |
+| MainsailOS or FluiddPI with Crowsnest | Not supported |
 
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable camera-streamer-ui
-sudo systemctl start camera-streamer-ui
-```
+If you try one of the untested ones, please [open an issue](https://github.com/D4n13l000/camera-streamer-ui/issues) and say how it went. Success reports help as much as bug reports.
 
-### 6. Verify
+## Security
 
-```bash
-sudo systemctl status camera-streamer-ui
-```
+**The page has no password.** Anyone on your network can open it, see the camera, change its settings and reboot the Pi. Do not forward its port to the internet; use a VPN instead.
 
----
+The page runs as your normal user. The installer lets it run exactly these commands as root, and nothing else: copy the camera config into place, start and stop the camera service, and reboot. You can read them in `/etc/sudoers.d/camera-streamer-ui`.
 
-## Uninstall
+If your camera answers only the Pi itself, the installer opens it to your network (`--http-listen=0.0.0.0`), because the page loads the live picture straight from it. The original config is kept as `~/camera-streamer-ui/libcamera.conf.original`.
 
-```bash
-sudo systemctl stop camera-streamer-ui
-sudo systemctl disable camera-streamer-ui
-sudo rm /etc/systemd/system/camera-streamer-ui.service
-sudo rm /etc/sudoers.d/camera-streamer-ui
-sudo systemctl daemon-reload
-rm -rf ~/camera-streamer-ui
-```
+## Things we measured along the way
 
----
+Useful even if you never install this. All on the tested setup above.
+
+- **The camera's own focus areas are unreliable up close.** With `AfWindows` set to each of 12 areas in turn, it missed clearly on 5 of them. That is why this page does its own search.
+- **`FRAMERATE` may do nothing.** With `FrameDurationLimits=0,999999` in the options, 10, 20 and 30 fps all gave about 21. Setting the lower limit to 1,000,000 ÷ fps works.
+- **"4K" live video is still 1080p.** The Pi's JPEG encoder stops at 1920 pixels. The 4K sensor mode gives slightly less noise at 7 fps, and no more detail that we could see.
+- **A request during start-up crashes camera-streamer 0.3.0.** Of 98 starts in the log, the 30 that crashed had all received an HTTP request before the camera was open; of the 65 starts without one, none crashed. systemd restarts it by itself. This page waits until it is safe.
+- **`chmod` on the camera config does not work.** In this OctoPi edition the file is on the boot partition, which has no file permissions. This is why version 1 could not save.
 
 ## Troubleshooting
 
-**UI loads but stream is black / not showing**
-- Check that camera-streamer is running: `sudo systemctl status camera-streamer-libcamera`
-- Verify the stream is accessible: `curl http://localhost:8080/stream -I`
+**The page opens, but there is no picture.** Open `http://<your-pi-ip>:8080/stream`. If that is empty too, look at the camera service: `sudo systemctl status camera-streamer-libcamera`.
 
-**"Permission denied" when saving settings**
-- The installer writes a sudoers rule. If you installed manually, check that `/etc/sudoers.d/camera-streamer-ui` exists and the config file is owned by `root:pi` with mode `664`.
+**The focus search says there is not enough detail.** Pick a spot with a visible edge or texture. Things nearer than about 5 cm (wide) or 10 cm (standard) cannot be in focus.
 
-**Port 5001 already in use**
-- Edit `camera_ui.py`, change `port=5001` in the last line, then `sudo systemctl restart camera-streamer-ui`.
+**The picture comes in slowly.** At 1080p and 20 fps the stream needs about 50 Mbit/s for each viewer. Try 10 fps or 720p on the Video page.
 
-**Settings don't persist after reboot**
-- Check that the config file path in `camera_ui.py` matches your actual config: `grep CONFIG_PATH camera_ui.py`
-
----
+**Anything else:** `sudo journalctl -u camera-streamer-ui -n 50` shows what the page itself reports. Please include it in an issue.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Version 2 was built together with [Claude Code](https://claude.com/claude-code) and tested on a real printer.
 
----
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+MIT licence, see [LICENSE](LICENSE).

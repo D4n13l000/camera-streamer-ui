@@ -1,181 +1,141 @@
 #!/bin/bash
-# camera-streamer Web UI — Installer
-# https://github.com/D4n13l000/camera-streamer-ui
-#
-# Tested on: OctoPi 1.0.0+ (64-bit, arm64), Raspberry Pi 3B+ / 4 / 5
-# Camera:    Raspberry Pi Camera Module 3 (IMX708)
-# Requires:  camera-streamer already installed and running
+# camera-streamer-ui installer.  Run on the Pi:  sudo bash install.sh
+# Remove everything again with:                  sudo bash install.sh --uninstall
+set -euo pipefail
+export PATH=$PATH:/usr/sbin:/sbin
 
-set -e
+SERVICE=camera-streamer-ui
+CAMERA=camera-streamer-libcamera
+UNIT=/etc/systemd/system/$SERVICE.service
+RULE=/etc/sudoers.d/$SERVICE
 
-# ── Colours ───────────────────────────────────────────────────────────────────
-RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'
-CYAN='\033[0;36m'; BOLD='\033[1m'; NC='\033[0m'
+ok()   { echo "  [ok] $1"; }
+warn() { echo "  [!]  $1"; }
+die()  { echo; echo "ERROR: $1" >&2; exit 1; }
 
-info()    { echo -e "${CYAN}[INFO]${NC}  $1"; }
-ok()      { echo -e "${GREEN}[OK]${NC}    $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC}  $1"; }
-error()   { echo -e "${RED}[ERROR]${NC} $1"; exit 1; }
-section() { echo -e "\n${BOLD}── $1 ──${NC}"; }
+[ "$(id -u)" -eq 0 ] || die "Please run as root:  sudo bash install.sh"
+SRC=$(cd "$(dirname "$0")" && pwd)
+OWNER=${SUDO_USER:-pi}; [ "$OWNER" = root ] && OWNER=pi
+HOME_DIR=$(getent passwd "$OWNER" | cut -d: -f6) || true
+[ -n "$HOME_DIR" ] || die "User '$OWNER' does not exist. Run this with sudo from your normal user."
+DIR=$HOME_DIR/camera-streamer-ui
 
-# ── Banner ────────────────────────────────────────────────────────────────────
-echo -e "${CYAN}"
-echo "  ╔══════════════════════════════════════════════╗"
-echo "  ║       camera-streamer Web UI Installer       ║"
-echo "  ║   github.com/D4n13l000/camera-streamer-ui   ║"
-echo "  ╚══════════════════════════════════════════════╝"
-echo -e "${NC}"
-
-# ── Detect user ───────────────────────────────────────────────────────────────
-INSTALL_USER="${SUDO_USER:-$USER}"
-if [[ "$INSTALL_USER" == "root" ]]; then
-    INSTALL_USER="pi"
-fi
-HOME_DIR=$(eval echo "~$INSTALL_USER")
-INSTALL_DIR="$HOME_DIR/camera-streamer-ui"
-VENV_DIR="$INSTALL_DIR/venv"
-
-info "Installing for user: $INSTALL_USER"
-info "Install directory:   $INSTALL_DIR"
-
-# ── Checks ────────────────────────────────────────────────────────────────────
-section "Pre-flight checks"
-
-# Must run as root (for systemd + sudo cp)
-if [[ $EUID -ne 0 ]]; then
-    error "Please run as root:  sudo bash install.sh"
+if [ "${1:-}" = "--uninstall" ]; then
+    systemctl disable --now $SERVICE 2>/dev/null || true
+    rm -f "$UNIT" "$RULE"
+    systemctl daemon-reload
+    echo "Removed the service and its sudo rule. The camera itself and its settings are untouched."
+    echo "Your profiles are still in $DIR/presets.json - delete that folder yourself if you want."
+    exit 0
 fi
 
-# camera-streamer service must exist
-if ! systemctl list-unit-files | grep -q "camera-streamer"; then
-    error "camera-streamer service not found.\nPlease install camera-streamer first:\nhttps://github.com/ayufan/camera-streamer"
-fi
+echo "Checking this system"
+systemctl cat $CAMERA >/dev/null 2>&1 || die "The service '$CAMERA' was not found.
+This tool is an add-on for camera-streamer. The standard 'OctoPi (stable)' image does
+not contain it; the edition called 'OctoPi (new experimental camera stack)' in
+Raspberry Pi Imager does. Crowsnest is not supported."
 
-# Detect config file path
-CONFIG_PATH=""
-CANDIDATE_PATHS=(
-    "/etc/camera-streamer.conf.d/libcamera.conf"
-    "/etc/camera-streamer/libcamera.conf"
-    "/boot/camera-streamer/libcamera.conf"
-)
-for p in "${CANDIDATE_PATHS[@]}"; do
-    if [[ -f "$p" ]]; then
-        CONFIG_PATH="$p"
-        break
+CONF=$(systemctl show $CAMERA -p EnvironmentFiles --value | head -n1 | sed 's/ (ignore_errors=.*//')
+[ -f "$CONF" ] || CONF=/etc/camera-streamer.conf.d/libcamera.conf
+[ -f "$CONF" ] || die "Camera config not found: $CONF"
+DEST=$(realpath "$CONF")
+[[ $DEST =~ ^[A-Za-z0-9_./-]+$ ]] || die "Unexpected characters in the config path: $DEST"
+ok "camera config: $DEST"
+
+if grep -qs '^imx708' /sys/class/video4linux/v4l-subdev*/name; then
+    ok "camera: $(grep -hs '^imx708' /sys/class/video4linux/v4l-subdev*/name | head -n1)"
+else
+    warn "No Camera Module 3 (IMX708) found. Zoom and focus ranges will be wrong for other cameras."
+fi
+command -v rpicam-still >/dev/null || warn "rpicam-still is missing: 4K photos will not work (sudo apt install rpicam-apps-lite)"
+command -v v4l2-ctl     >/dev/null || warn "v4l2-ctl is missing: manual exposure cannot start from the current values (sudo apt install v4l-utils)"
+
+# An earlier copy that was set up by hand under another name would fight over the port
+OLD_PORT=
+for f in $(grep -ls 'ExecStart=.*camera_ui\.py' /etc/systemd/system/*.service || true); do
+    old=$(basename "$f" .service)
+    [ "$old" = $SERVICE ] && continue
+    old_dir=$(dirname "$(sed -n 's/^ExecStart=.* \(\/.*camera_ui\.py\).*/\1/p' "$f")")
+    if [ -f "$old_dir/presets.json" ] && [ ! -f "$DIR/presets.json" ]; then
+        install -d -o "$OWNER" -g "$(id -gn "$OWNER")" "$DIR"
+        install -o "$OWNER" -g "$(id -gn "$OWNER")" -m 644 "$old_dir/presets.json" "$DIR/presets.json"
+        ok "profiles copied from $old_dir"
     fi
+    for s in $(grep -ls "restart $old" /etc/systemd/system/*.service || true); do
+        systemctl disable --now "$(basename "$s" .service).timer" 2>/dev/null || true
+    done
+    systemctl disable --now "$old"
+    ok "switched off the earlier copy '$old' (its files are kept)"
 done
 
-if [[ -z "$CONFIG_PATH" ]]; then
-    warn "Could not auto-detect camera-streamer config file."
-    warn "Searched in:"
-    for p in "${CANDIDATE_PATHS[@]}"; do echo "  $p"; done
-    read -rp "Enter the full path to your libcamera.conf: " CONFIG_PATH
-    [[ -f "$CONFIG_PATH" ]] || error "File not found: $CONFIG_PATH"
+# Keep the port of an earlier installation, otherwise take the first free one
+systemctl stop $SERVICE 2>/dev/null || true
+PORT=$(sed -n 's/^Environment=CAMERA_UI_PORT=//p' "$UNIT" 2>/dev/null || true)
+if [ -z "$PORT" ]; then
+    for PORT in $(seq 5001 5010); do
+        ss -Hltn "sport = :$PORT" | grep -q . || break
+    done
 fi
-ok "Config file: $CONFIG_PATH"
+ok "web page on port $PORT"
 
-# Detect camera-streamer API port
-API_PORT=8080
-if ss -tlnp 2>/dev/null | grep -q ":8081"; then
-    warn "Port 8080 not detected. Trying 8081..."
-    API_PORT=8081
-fi
-ok "Camera API port: $API_PORT"
+echo "Installing to $DIR"
+GROUP=$(id -gn "$OWNER")
+install -d -o "$OWNER" -g "$GROUP" "$DIR"
+[ "$SRC/camera_ui.py" -ef "$DIR/camera_ui.py" ] || install -o "$OWNER" -g "$GROUP" -m 644 "$SRC/camera_ui.py" "$DIR/camera_ui.py"
+[ -f "$DIR/libcamera.conf.original" ] || install -o "$OWNER" -g "$GROUP" -m 644 "$DEST" "$DIR/libcamera.conf.original"
+ok "backup of your camera config: $DIR/libcamera.conf.original"
+[ -x "$DIR/venv/bin/python" ] || sudo -u "$OWNER" python3 -m venv "$DIR/venv" \
+    || die "Could not create a Python environment. Try: sudo apt install python3-venv"
+sudo -u "$OWNER" "$DIR/venv/bin/pip" install --quiet --disable-pip-version-check 'flask>=3,<4' 'requests>=2.31,<3'
+ok "Python packages"
 
-# Detect a free port for the UI (default 5001, skip 5000 which OctoPrint uses)
-UI_PORT=5001
-if ss -tlnp 2>/dev/null | grep -q ":5001"; then
-    UI_PORT=5002
-    warn "Port 5001 in use, using 5002 instead."
-fi
-ok "Web UI port: $UI_PORT"
+# The web page runs as a normal user. These exact commands are all it may do as root.
+TMP=$(mktemp)
+cat > "$TMP" <<RULES
+$OWNER ALL=(root) NOPASSWD: /usr/bin/cp -P $HOME_DIR/.camera-ui.conf.new $DEST
+$OWNER ALL=(root) NOPASSWD: /usr/bin/systemctl start $CAMERA, /usr/bin/systemctl stop $CAMERA
+$OWNER ALL=(root) NOPASSWD: /usr/sbin/shutdown -r now
+RULES
+visudo -cqf "$TMP" || die "The generated sudo rule is not valid"
+install -o root -g root -m 440 "$TMP" "$RULE"
+rm -f "$TMP"
+ok "sudo rule: $RULE"
 
-# Python3 available?
-python3 --version &>/dev/null || error "python3 not found."
-ok "Python3 found: $(python3 --version)"
-
-# ── Install files ─────────────────────────────────────────────────────────────
-section "Installing files"
-
-mkdir -p "$INSTALL_DIR"
-cp "$(dirname "$0")/camera_ui.py" "$INSTALL_DIR/camera_ui.py"
-chown -R "$INSTALL_USER:$INSTALL_USER" "$INSTALL_DIR"
-ok "Copied camera_ui.py to $INSTALL_DIR"
-
-# Patch config path and ports into the script
-sed -i "s|CONFIG_PATH = \"/etc/camera-streamer.conf.d/libcamera.conf\"|CONFIG_PATH = \"$CONFIG_PATH\"|g" "$INSTALL_DIR/camera_ui.py"
-sed -i "s|CAMERA_API  = \"http://localhost:8080\"|CAMERA_API  = \"http://localhost:$API_PORT\"|g" "$INSTALL_DIR/camera_ui.py"
-sed -i "s|port=5001|port=$UI_PORT|g" "$INSTALL_DIR/camera_ui.py"
-ok "Patched config path and ports"
-
-# ── Config file permissions ────────────────────────────────────────────────────
-section "Config file permissions"
-
-chmod 664 "$CONFIG_PATH"
-chown root:"$INSTALL_USER" "$CONFIG_PATH"
-ok "Set permissions on $CONFIG_PATH"
-
-# ── Python virtual environment ────────────────────────────────────────────────
-section "Python virtual environment"
-
-if [[ ! -d "$VENV_DIR" ]]; then
-    info "Creating venv at $VENV_DIR ..."
-    sudo -u "$INSTALL_USER" python3 -m venv "$VENV_DIR"
-    ok "venv created"
-else
-    ok "venv already exists"
-fi
-
-info "Installing Flask and requests..."
-sudo -u "$INSTALL_USER" "$VENV_DIR/bin/pip" install --quiet --upgrade pip
-sudo -u "$INSTALL_USER" "$VENV_DIR/bin/pip" install --quiet flask requests
-ok "Dependencies installed"
-
-# ── Sudo rule for systemctl restart ───────────────────────────────────────────
-section "Sudo permissions"
-
-SUDOERS_FILE="/etc/sudoers.d/camera-streamer-ui"
-cat > "$SUDOERS_FILE" <<EOF
-# camera-streamer Web UI — allow service restart and config write without password
-$INSTALL_USER ALL=(ALL) NOPASSWD: /bin/systemctl restart camera-streamer-libcamera
-$INSTALL_USER ALL=(ALL) NOPASSWD: /bin/systemctl restart camera-streamer
-$INSTALL_USER ALL=(ALL) NOPASSWD: /bin/cp /tmp/camera-ui.conf $CONFIG_PATH
-$INSTALL_USER ALL=(ALL) NOPASSWD: /bin/rm /tmp/camera-ui.conf
-$INSTALL_USER ALL=(ALL) NOPASSWD: /sbin/reboot
-EOF
-chmod 440 "$SUDOERS_FILE"
-ok "Sudoers rule written to $SUDOERS_FILE"
-
-# ── Systemd service ───────────────────────────────────────────────────────────
-section "Systemd service"
-
-SERVICE_FILE="/etc/systemd/system/camera-streamer-ui.service"
-cat > "$SERVICE_FILE" <<EOF
+cat > "$UNIT" <<SERVICE_FILE
 [Unit]
-Description=camera-streamer Web UI
-After=network.target camera-streamer-libcamera.service
+Description=camera-streamer-ui, web control panel for the camera
+After=network.target $CAMERA.service
 
 [Service]
-ExecStart=$VENV_DIR/bin/python $INSTALL_DIR/camera_ui.py
-WorkingDirectory=$INSTALL_DIR
+User=$OWNER
+WorkingDirectory=$DIR
+Environment=CAMERA_UI_CONFIG=$CONF
+Environment=CAMERA_UI_PORT=$PORT
+ExecStart=$DIR/venv/bin/python $DIR/camera_ui.py
 Restart=always
 RestartSec=5
-User=$INSTALL_USER
 
 [Install]
 WantedBy=multi-user.target
-EOF
+SERVICE_FILE
+
+# camera-streamer answers only the Pi itself unless told otherwise, and the page
+# loads the live picture straight from it
+if ! grep -q -- '--http-listen' "$DEST"; then
+    (cd "$DIR" && CAMERA_UI_CONFIG=$CONF venv/bin/python -c 'import camera_ui; camera_ui.update_config(lambda c: None)')
+    systemctl restart $CAMERA
+    ok "live picture made available on your network (camera restarted)"
+fi
 
 systemctl daemon-reload
-systemctl enable camera-streamer-ui
-systemctl restart camera-streamer-ui
-ok "Service installed and started"
-
-# ── Done ──────────────────────────────────────────────────────────────────────
-PI_IP=$(hostname -I | awk '{print $1}')
-echo -e "\n${GREEN}${BOLD}Installation complete!${NC}"
-echo -e "────────────────────────────────────────────────"
-echo -e "  Open in browser:  ${CYAN}http://${PI_IP}:${UI_PORT}${NC}"
-echo -e "  Service status:   sudo systemctl status camera-streamer-ui"
-echo -e "  View logs:        sudo journalctl -u camera-streamer-ui -f"
-echo -e "────────────────────────────────────────────────\n"
+systemctl enable --quiet $SERVICE
+systemctl restart $SERVICE
+for i in $(seq 1 30); do
+    if curl -fs -m 3 -o /dev/null "http://localhost:$PORT/api/status"; then
+        echo; echo "Done. Open  http://$(hostname -I | awk '{print $1}'):$PORT"
+        exit 0
+    fi
+    sleep 1
+done
+journalctl -u $SERVICE -n 20 --no-pager
+die "The web page did not start; the log above says why."
