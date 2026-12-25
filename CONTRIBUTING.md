@@ -24,7 +24,7 @@ Open an issue and include:
 
 - **Crowsnest / MainsailOS support** — the config format differs (INI vs shell), auto-detection logic needs testing
 - **Other camera modules** — HQ Camera (IMX477), Camera Module 2 (IMX219) have different sensor resolutions; ScalerCrop values would need updating
-- **Raspberry Pi 5 testing** — not yet verified
+- **Raspberry Pi 4 testing** — not yet verified (a Pi 5 cannot work until [camera-streamer supports it](https://github.com/ayufan/camera-streamer/issues/149))
 - **64-bit OctoPi, OctoPrint and the standard Camera Module 3** — version 2 has only been tested on 32-bit OctoPi with Klipper and the wide camera
 
 ## Code style

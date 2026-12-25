@@ -85,7 +85,8 @@ What we know about different setups:
 | Pi 3B+, OctoPi 1.1.0 new camera stack edition, **32-bit** (Bookworm), camera-streamer 0.3.0, Camera Module 3 Wide, running Klipper, Moonraker and Mainsail | Tested |
 | 64-bit OctoPi with camera-streamer added | Should work, not tested |
 | OctoPrint as the printer software | Should work. It cannot tell whether OctoPrint is printing, so it warns before every reboot instead. |
-| Pi 4, Pi 5, standard (not wide) Camera Module 3 | Not tested |
+| Pi 4, standard (not wide) Camera Module 3 | Not tested |
+| Pi 5 | Not supported. camera-streamer needs a hardware video encoder, and the Pi 5 has none ([camera-streamer issue](https://github.com/ayufan/camera-streamer/issues/149), [OctoPi issue](https://github.com/OctoPrint/OctoPi-UpToDate/issues/20)) |
 | Other cameras | Not supported: zoom and focus ranges are specific to the IMX708 |
 | MainsailOS or FluiddPI with Crowsnest | Not supported |
 
