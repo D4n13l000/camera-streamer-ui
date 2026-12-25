@@ -122,6 +122,10 @@ Useful even if you never install this. All on the tested setup above.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Version 2 was built together with [Claude Code](https://claude.com/claude-code) and tested on a real printer.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 MIT licence, see [LICENSE](LICENSE).
+
+---
+
+*Made by a human with a blurry camera and an [AI](https://claude.com/claude-code) with a lot of patience.*
